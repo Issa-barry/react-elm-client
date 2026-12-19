@@ -1,5 +1,6 @@
 import { secureStorage } from '@/features/auth/services/secure-storage.service';
 import type { ApiResult } from '@/features/auth/types/auth.types';
+import type { EcartEnvoye } from '../lib/ecarts';
 import type { LivraisonEnCours } from '../types/livraison.types';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? '';
@@ -16,7 +17,7 @@ async function authGet<T>(path: string): Promise<ApiResult<T>> {
     });
     const json = await res.json();
     if (res.status === 401) return { ok: false, error: 'Session expirée. Reconnectez-vous.' };
-    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.' };
+    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.', code: typeof json.code === 'string' ? json.code : undefined };
     return { ok: true, data: json as T };
   } catch {
     return { ok: false, error: 'Connexion impossible. Vérifiez votre réseau.' };
@@ -53,7 +54,7 @@ async function authPost<T>(path: string, body?: unknown): Promise<ApiResult<T>> 
     });
     const json = await res.json();
     if (res.status === 401) return { ok: false, error: 'Session expirée. Reconnectez-vous.' };
-    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.' };
+    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.', code: typeof json.code === 'string' ? json.code : undefined };
     return { ok: true, data: json as T };
   } catch {
     return { ok: false, error: 'Connexion impossible. Vérifiez votre réseau.' };
@@ -74,7 +75,7 @@ async function authPut<T>(path: string, body?: unknown): Promise<ApiResult<T>> {
     });
     const json = await res.json();
     if (res.status === 401) return { ok: false, error: 'Session expirée. Reconnectez-vous.' };
-    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.' };
+    if (!res.ok) return { ok: false, error: json.message ?? 'Erreur serveur.', code: typeof json.code === 'string' ? json.code : undefined };
     return { ok: true, data: json as T };
   } catch {
     return { ok: false, error: 'Connexion impossible. Vérifiez votre réseau.' };
@@ -102,11 +103,16 @@ export const livraisonService = {
     return authPost<unknown>(`/api/v1/mobile/livraisons-transferts/${id}/demarrer-chargement`);
   },
 
+  /** Enregistre les quantités chargées, sans motif : les motifs partent avec le départ (ADR 0081). */
   async saisirQuantitesChargees(id: string, lignes: { id: string; quantite_chargee: number }[]) {
     return authPut<unknown>(`/api/v1/mobile/livraisons-transferts/${id}/quantites-chargees`, { lignes });
   },
 
-  async confirmerDepart(id: string) {
-    return authPost<unknown>(`/api/v1/mobile/livraisons-transferts/${id}/confirmer-depart`);
+  /** Confirme le départ avec les motifs de chaque écart de chargement (ADR 0081, lot 6). */
+  async confirmerDepart(id: string, lignes?: { id: string; ecarts: EcartEnvoye[] }[]) {
+    return authPost<unknown>(
+      `/api/v1/mobile/livraisons-transferts/${id}/confirmer-depart`,
+      lignes ? { lignes } : undefined
+    );
   },
 };

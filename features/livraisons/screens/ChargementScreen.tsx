@@ -1,5 +1,5 @@
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,53 +15,130 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/shared/contexts/ThemeContext';
+import { RepartitionEcart } from '../components/RepartitionEcart';
+import {
+  ecartDe,
+  ecartsEnvoyes,
+  erreursLigne,
+  libelleSens,
+  optionsPour,
+  partVide,
+  sensDe,
+  type PartSaisie,
+} from '../lib/ecarts';
 import { livraisonService } from '../services/livraison.service';
 import { useTransfertDetail } from '../hooks/useTransfertDetail';
 import type { TransfertLigne } from '../types/transfert.types';
 
+const ETAPE = 'chargement_transfert';
+
+interface LigneState {
+  quantite_chargee: string;
+  parts: PartSaisie[];
+}
+
+function article(ligne: TransfertLigne): string {
+  return ligne.produit_nom ?? 'Produit';
+}
+
+/**
+ * Chargement d'un transfert par le livreur (ADR 0081, lot 6) : la quantité chargée de chaque ligne
+ * et, en cas d'écart avec la demande, ses motifs proposés par le serveur. Les quantités sont
+ * enregistrées puis le départ est confirmé avec les motifs, en une seule action.
+ */
 export default function ChargementScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const { transfert, loading, error, load } = useTransfertDetail(id ?? '');
-  const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
+  const [lignesState, setLignesState] = useState<Record<string, LigneState>>({});
+  const [envoi, setEnvoi] = useState(false);
+  const enCours = useRef(false);
 
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
     if (transfert) {
-      const init: Record<string, string> = {};
+      const init: Record<string, LigneState> = {};
       transfert.lignes.forEach(l => {
-        init[l.id] = l.quantite_chargee != null ? String(l.quantite_chargee) : '';
+        init[l.id] = {
+          quantite_chargee: l.quantite_chargee != null ? String(l.quantite_chargee) : '',
+          parts: [partVide()],
+        };
       });
-      setQuantities(init);
+      setLignesState(init);
     }
   }, [transfert]);
 
-  const allFilled = useMemo(() => {
-    if (!transfert || transfert.lignes.length === 0) return false;
-    return transfert.lignes.every(l => {
-      const v = quantities[l.id] ?? '';
-      return v.trim() !== '' && /^\d+$/.test(v.trim()) && Number(v) >= 0;
-    });
-  }, [transfert, quantities]);
+  const reference = useCallback(
+    (l: TransfertLigne) => l.ecarts?.chargement.reference ?? l.quantite_demandee ?? null,
+    []
+  );
 
-  const handleSave = useCallback(async () => {
-    if (!transfert || !allFilled) return;
-    setSaving(true);
+  const modifierQuantite = useCallback((ligne: TransfertLigne, valeur: string) => {
+    setLignesState(prev => {
+      const actuel = prev[ligne.id];
+      const avant = ecartDe(actuel.quantite_chargee, reference(ligne));
+      const apres = ecartDe(valeur, reference(ligne));
+      // Le sens change : les motifs proposés aussi, la saisie des motifs repart d'une seule part.
+      const memeSens = avant !== null && apres !== null && sensDe(avant) === sensDe(apres);
+      return { ...prev, [ligne.id]: { quantite_chargee: valeur, parts: memeSens ? actuel.parts : [partVide()] } };
+    });
+  }, [reference]);
+
+  const toutesSaisies = useMemo(() => {
+    if (!transfert || transfert.lignes.length === 0) return false;
+    return transfert.lignes.every(l => /^\d+$/.test(lignesState[l.id]?.quantite_chargee.trim() ?? ''));
+  }, [transfert, lignesState]);
+
+  const envoyer = useCallback(async () => {
+    if (!transfert || enCours.current) return;
+    enCours.current = true;
+    setEnvoi(true);
+
+    const quantites = transfert.lignes.map(l => ({ id: l.id, quantite_chargee: Number(lignesState[l.id].quantite_chargee) }));
     const lignes = transfert.lignes.map(l => ({
       id: l.id,
-      quantite_chargee: Number(quantities[l.id] ?? '0'),
+      ecarts: ecartsEnvoyes(ecartDe(lignesState[l.id].quantite_chargee, reference(l)), lignesState[l.id].parts),
     }));
-    const result = await livraisonService.saisirQuantitesChargees(id ?? '', lignes);
-    setSaving(false);
+
+    const saisie = await livraisonService.saisirQuantitesChargees(id ?? '', quantites);
+    const result = saisie.ok ? await livraisonService.confirmerDepart(id ?? '', lignes) : saisie;
+
+    enCours.current = false;
+    setEnvoi(false);
     if (result.ok) {
       router.back();
     } else {
-      Alert.alert('Erreur', result.error);
+      Alert.alert('Départ non confirmé', result.error);
     }
-  }, [transfert, quantities, allFilled, id]);
+  }, [transfert, lignesState, id, reference]);
+
+  const handleValider = useCallback(() => {
+    if (!transfert || enCours.current) return;
+    const erreurs = transfert.lignes.flatMap(l => {
+      const etat = lignesState[l.id];
+      return erreursLigne(article(l), {
+        saisie: etat.quantite_chargee,
+        reference: reference(l),
+        plafond: l.ecarts?.chargement.plafond,
+        parts: etat.parts,
+        options: optionsPour(transfert.motifs_ecart, ETAPE, ecartDe(etat.quantite_chargee, reference(l))),
+      });
+    });
+    if (erreurs.length > 0) {
+      Alert.alert('Chargement incomplet', erreurs.join('\n'));
+      return;
+    }
+    Alert.alert(
+      'Valider et partir en livraison',
+      'Confirmer les quantités chargées et le départ du véhicule ?',
+      [
+        { text: 'Annuler', style: 'cancel' },
+        { text: 'Confirmer le départ', onPress: () => { envoyer(); } },
+      ]
+    );
+  }, [transfert, lignesState, envoyer, reference]);
 
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
@@ -100,53 +177,94 @@ export default function ChargementScreen() {
             <Text style={[styles.subtitle, { color: colors.textMuted }]}>
               {transfert.reference} · Saisir les quantités chargées
             </Text>
+            <Text style={[styles.consigne, { color: colors.textMuted }]}>
+              Saisissez la quantité réellement chargée (0 si rien n&apos;a été chargé). Si elle diffère de la
+              demande, choisissez le motif de l&apos;écart, ou répartissez-le entre plusieurs motifs.
+            </Text>
 
-            {transfert.lignes.map((ligne: TransfertLigne) => (
-              <View
-                key={ligne.id}
-                style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
-              >
-                <View style={styles.cardTop}>
-                  <Text style={[styles.produitNom, { color: colors.text }]} numberOfLines={2}>
-                    {ligne.produit_nom ?? 'Produit'}
-                  </Text>
-                  {ligne.produit_code ? (
-                    <Text style={[styles.produitCode, { color: colors.textMuted }]}>
-                      {ligne.produit_code}
+            {transfert.lignes.map((ligne: TransfertLigne) => {
+              const ls = lignesState[ligne.id];
+              if (!ls) return null;
+              const ecart = ecartDe(ls.quantite_chargee, reference(ligne));
+              const options = optionsPour(transfert.motifs_ecart, ETAPE, ecart);
+              return (
+                <View
+                  key={ligne.id}
+                  style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                >
+                  <View style={styles.cardTop}>
+                    <Text style={[styles.produitNom, { color: colors.text }]} numberOfLines={2}>
+                      {article(ligne)}
                     </Text>
-                  ) : null}
-                </View>
-
-                <View style={styles.qtyRow}>
-                  <Text style={[styles.demande, { color: colors.textMuted }]}>
-                    Demandé : {ligne.quantite_demandee}
-                  </Text>
-                  <View style={[styles.inputWrap, { borderColor: colors.border, backgroundColor: colors.background }]}>
-                    <TextInput
-                      style={[styles.input, { color: colors.text }]}
-                      value={quantities[ligne.id] ?? ''}
-                      onChangeText={v => setQuantities(prev => ({ ...prev, [ligne.id]: v.replace(/[^0-9]/g, '') }))}
-                      keyboardType="numeric"
-                      placeholder="0"
-                      placeholderTextColor={colors.textMuted}
-                      maxLength={6}
-                    />
+                    {ligne.produit_code ? (
+                      <Text style={[styles.produitCode, { color: colors.textMuted }]}>
+                        {ligne.produit_code}
+                      </Text>
+                    ) : null}
                   </View>
+
+                  <View style={styles.qtyRow}>
+                    <Text style={[styles.demande, { color: colors.textMuted }]}>
+                      Demandé : {reference(ligne) ?? '—'}
+                    </Text>
+                    <View style={[styles.inputWrap, { borderColor: colors.border, backgroundColor: colors.background }]}>
+                      <TextInput
+                        accessibilityLabel={`Quantité chargée : ${article(ligne)}`}
+                        style={[styles.input, { color: colors.text }]}
+                        value={ls.quantite_chargee}
+                        onChangeText={v => modifierQuantite(ligne, v.replace(/[^0-9]/g, ''))}
+                        keyboardType="numeric"
+                        placeholder="0"
+                        placeholderTextColor={colors.textMuted}
+                        maxLength={6}
+                        editable={!envoi}
+                      />
+                    </View>
+                  </View>
+
+                  {ecart !== null && (
+                    <Text style={[styles.sens, { color: ecart === 0 ? colors.success : colors.warning }]}>
+                      {ecart === 0 ? 'Conforme' : `Écart ${ecart > 0 ? '+' : ''}${ecart} · ${libelleSens(sensDe(ecart))}`}
+                    </Text>
+                  )}
+
+                  {ecart !== null && ecart !== 0 && (
+                    options.length > 0 ? (
+                      <RepartitionEcart
+                        article={article(ligne)}
+                        ecart={ecart}
+                        options={options}
+                        parts={ls.parts}
+                        onChange={parts => setLignesState(prev => ({ ...prev, [ligne.id]: { ...prev[ligne.id], parts } }))}
+                        disabled={envoi}
+                      />
+                    ) : (
+                      <Text style={{ color: colors.danger, fontSize: 12 }}>
+                        Motifs indisponibles : rouvrez le transfert.
+                      </Text>
+                    )
+                  )}
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </ScrollView>
 
           <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 }]}>
             <TouchableOpacity
-              style={[styles.btn, { backgroundColor: colors.primary, opacity: !allFilled || saving ? 0.5 : 1 }]}
-              onPress={handleSave}
-              disabled={!allFilled || saving}
+              accessibilityRole="button"
+              style={[styles.btn, { backgroundColor: colors.primary, opacity: !toutesSaisies || envoi ? 0.5 : 1 }]}
+              onPress={handleValider}
+              disabled={!toutesSaisies || envoi}
               activeOpacity={0.8}
             >
-              <Text style={styles.btnText}>
-                {saving ? 'Enregistrement…' : 'Valider le chargement'}
-              </Text>
+              {envoi ? (
+                <View style={styles.btnContenu}>
+                  <ActivityIndicator color="#fff" size="small" />
+                  <Text style={styles.btnText}>Enregistrement…</Text>
+                </View>
+              ) : (
+                <Text style={styles.btnText}>Valider et partir en livraison</Text>
+              )}
             </TouchableOpacity>
           </View>
         </>
@@ -175,6 +293,7 @@ function makeStyles(colors: ReturnType<typeof useTheme>['colors']) {
     headerSpacer: { minWidth: 60 },
 
     subtitle: { fontSize: 13, marginBottom: 4 },
+    consigne: { fontSize: 12, lineHeight: 17 },
 
     card: {
       borderRadius: 14,
@@ -185,6 +304,7 @@ function makeStyles(colors: ReturnType<typeof useTheme>['colors']) {
     cardTop:    { gap: 2 },
     produitNom: { fontSize: 15, fontWeight: '600' },
     produitCode: { fontSize: 12 },
+    sens:       { fontSize: 13, fontWeight: '700' },
 
     qtyRow:  { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     demande: { fontSize: 13 },
@@ -200,6 +320,7 @@ function makeStyles(colors: ReturnType<typeof useTheme>['colors']) {
 
     footer: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth },
     btn:     { borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
+    btnContenu: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   });
 }

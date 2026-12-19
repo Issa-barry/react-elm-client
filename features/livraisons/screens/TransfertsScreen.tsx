@@ -28,6 +28,7 @@ function formatDate(iso: string | null): string {
 
 function StatutBadge({ statut, label }: { statut: string; label: string }) {
   const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const badgeColors: Record<string, { bg: string; text: string }> = {
     brouillon:  { bg: colors.surfaceAlt,  text: colors.textMuted },
     chargement: { bg: colors.warningBg,   text: colors.warning },
@@ -46,6 +47,7 @@ function StatutBadge({ statut, label }: { statut: string; label: string }) {
 
 function TransfertCard({ item, onPress }: { item: Transfert; onPress: () => void }) {
   const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
     <TouchableOpacity
       style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}

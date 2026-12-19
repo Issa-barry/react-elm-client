@@ -1,5 +1,5 @@
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -124,31 +124,6 @@ export default function TransfertDetailScreen() {
     );
   }, [id, reload]);
 
-  const handleConfirmerDepart = useCallback(() => {
-    Alert.alert(
-      'Confirmer le départ',
-      'Toutes les quantités sont chargées. Confirmer le départ du véhicule ?',
-      [
-        { text: 'Annuler', style: 'cancel' },
-        {
-          text: 'Confirmer le départ',
-          onPress: async () => {
-            setActing(true);
-            const result = await livraisonService.confirmerDepart(id ?? '');
-            setActing(false);
-            if (result.ok) {
-              reload();
-            } else {
-              Alert.alert('Erreur', result.error);
-            }
-          },
-        },
-      ]
-    );
-  }, [id, reload]);
-
-  const styles = useMemo(() => makeStyles(colors), [colors]);
-
   if (loading) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -183,11 +158,6 @@ export default function TransfertDetailScreen() {
       </View>
     );
   }
-
-  const toutesLignesChargees =
-    transfert.statut === 'chargement' &&
-    transfert.lignes.length > 0 &&
-    transfert.lignes.every(l => l.quantite_chargee != null);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -277,20 +247,7 @@ export default function TransfertDetailScreen() {
               disabled={acting}
               activeOpacity={0.8}
             >
-              <Text style={styles.actionBtnText}>Saisir les quantités</Text>
-            </TouchableOpacity>
-          )}
-
-          {toutesLignesChargees && (
-            <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: colors.success, marginTop: 8 }]}
-              onPress={handleConfirmerDepart}
-              disabled={acting}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.actionBtnText}>
-                {acting ? 'En cours…' : 'Confirmer le départ'}
-              </Text>
+              <Text style={styles.actionBtnText}>Valider le chargement</Text>
             </TouchableOpacity>
           )}
         </View>
