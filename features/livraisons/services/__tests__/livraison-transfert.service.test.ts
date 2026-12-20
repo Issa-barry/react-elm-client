@@ -39,10 +39,10 @@ describe('livraisonService – chargement d’un transfert', () => {
     expect(JSON.parse(init.body as string)).toEqual({ lignes: [{ id: 'l1', quantite_chargee: 97 }] });
   });
 
-  it('confirme le départ avec la répartition de chaque écart', async () => {
+  it('confirme le départ avec le motif unique de chaque écart', async () => {
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
     const lignes = [
-      { id: 'l1', ecarts: [{ motif: 'casse', quantite: 2, commentaire: null }, { motif: 'capacite_vehicule', quantite: 1, commentaire: null }] },
+      { id: 'l1', ecarts: [{ motif: 'casse', quantite: 3 }] },
       { id: 'l2', ecarts: [] },
     ];
 
@@ -53,6 +53,15 @@ describe('livraisonService – chargement d’un transfert', () => {
     expect(url).toBe('http://api.test/api/v1/mobile/livraisons-transferts/t1/confirmer-depart');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toEqual({ lignes });
+  });
+
+  it('envoie le commentaire général à côté des lignes', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    const lignes = [{ id: 'l1', ecarts: [] }];
+
+    await svc.confirmerDepart('t1', lignes, { commentaire: 'Départ sous la pluie' });
+
+    expect(JSON.parse(appel().init.body as string)).toEqual({ lignes, commentaire: 'Départ sous la pluie' });
   });
 
   it('remonte le message et le code d’un refus du serveur', async () => {

@@ -43,7 +43,7 @@ const TRANSFERT = {
       manquant: [
         { value: 'casse', label: 'Casse', commentaire_obligatoire: false },
         { value: 'capacite_vehicule', label: 'Capacité du véhicule', commentaire_obligatoire: false },
-        { value: 'autre', label: 'Autre', commentaire_obligatoire: true },
+        { value: 'autre', label: 'Autre', commentaire_obligatoire: false },
       ],
     },
   },
@@ -63,7 +63,7 @@ function confirmerAlerte() {
   boutons.find(b => b.text === 'Confirmer le départ')?.onPress?.();
 }
 
-describe('ChargementScreen (ADR 0081, lot 6)', () => {
+describe('ChargementScreen (ADR 0081, D8 révisée)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (useTransfertDetail as jest.Mock).mockReturnValue({ transfert: TRANSFERT, loading: false, error: null, load: jest.fn() });
@@ -71,29 +71,39 @@ describe('ChargementScreen (ADR 0081, lot 6)', () => {
     service.confirmerDepart.mockResolvedValue({ ok: true, data: {} });
   });
 
-  it('un écart de chargement se qualifie avec les motifs du serveur : le livreur n’est plus bloqué', async () => {
+  it('un écart se qualifie d’un seul motif du serveur, qui couvre tout l’écart', async () => {
     render(<ChargementScreen />);
     fireEvent.changeText(screen.getByLabelText('Quantité chargée : Bidon'), '77');
     expect(screen.getByText('Écart -3 · Manquant')).toBeTruthy();
 
     fireEvent.press(screen.getByLabelText('Motif Casse : Bidon'));
-    fireEvent.press(screen.getByText('+ Ajouter un motif'));
-    fireEvent.changeText(screen.getByLabelText('Quantité du motif 1 : Bidon'), '2');
-    fireEvent.changeText(screen.getByLabelText('Quantité du motif 2 : Bidon'), '1');
-    fireEvent.press(screen.getByLabelText('Motif Capacité du véhicule (2) : Bidon'));
+    // Choisir un autre motif remplace le premier : jamais deux motifs sur la ligne.
+    fireEvent.press(screen.getByLabelText('Motif Capacité du véhicule : Bidon'));
+    expect(screen.queryByText('+ Ajouter un motif')).toBeNull();
+    expect(screen.queryByLabelText(/Quantité du motif/)).toBeNull();
+    expect(screen.queryByLabelText(/Commentaire du motif/)).toBeNull();
 
     fireEvent.press(screen.getByText('Valider et partir en livraison'));
     await act(async () => { confirmerAlerte(); });
 
     expect(service.saisirQuantitesChargees).toHaveBeenCalledWith('t1', [{ id: 'l1', quantite_chargee: 77 }]);
-    expect(service.confirmerDepart).toHaveBeenCalledWith('t1', [{
-      id: 'l1',
-      ecarts: [
-        { motif: 'casse', quantite: 2, commentaire: null },
-        { motif: 'capacite_vehicule', quantite: 1, commentaire: null },
-      ],
-    }]);
+    expect(service.confirmerDepart).toHaveBeenCalledWith(
+      't1',
+      [{ id: 'l1', ecarts: [{ motif: 'capacite_vehicule', quantite: 3 }] }],
+      {}
+    );
     expect(router.back).toHaveBeenCalled();
+  });
+
+  it('le commentaire général facultatif part avec la confirmation du départ', async () => {
+    render(<ChargementScreen />);
+    fireEvent.changeText(screen.getByLabelText('Quantité chargée : Bidon'), '80');
+    fireEvent.changeText(screen.getByLabelText('Commentaire général du chargement'), '  Départ sous la pluie ');
+
+    fireEvent.press(screen.getByText('Valider et partir en livraison'));
+    await act(async () => { confirmerAlerte(); });
+
+    expect(service.confirmerDepart).toHaveBeenCalledWith('t1', [{ id: 'l1', ecarts: [] }], { commentaire: 'Départ sous la pluie' });
   });
 
   it('un surplus propose les motifs de surplus du serveur', () => {
@@ -111,18 +121,28 @@ describe('ChargementScreen (ADR 0081, lot 6)', () => {
     fireEvent.press(screen.getByText('Valider et partir en livraison'));
     await act(async () => { confirmerAlerte(); });
 
-    expect(service.confirmerDepart).toHaveBeenCalledWith('t1', [{ id: 'l1', ecarts: [] }]);
+    expect(service.confirmerDepart).toHaveBeenCalledWith('t1', [{ id: 'l1', ecarts: [] }], {});
   });
 
-  it('« Autre » sans commentaire est signalé avant l’envoi', () => {
+  it('un écart sans motif est signalé avant l’envoi', () => {
+    render(<ChargementScreen />);
+    fireEvent.changeText(screen.getByLabelText('Quantité chargée : Bidon'), '78');
+
+    fireEvent.press(screen.getByText('Valider et partir en livraison'));
+
+    expect(alerte).toHaveBeenCalledWith('Chargement incomplet', "« Bidon » : choisissez le motif de l'écart (-2).");
+    expect(service.saisirQuantitesChargees).not.toHaveBeenCalled();
+  });
+
+  it('« Autre » suffit, sans commentaire (ECLOG-005 révisée)', async () => {
     render(<ChargementScreen />);
     fireEvent.changeText(screen.getByLabelText('Quantité chargée : Bidon'), '78');
     fireEvent.press(screen.getByLabelText('Motif Autre : Bidon'));
 
     fireEvent.press(screen.getByText('Valider et partir en livraison'));
+    await act(async () => { confirmerAlerte(); });
 
-    expect(alerte).toHaveBeenCalledWith('Chargement incomplet', '« Bidon » : le motif « Autre » demande un commentaire.');
-    expect(service.saisirQuantitesChargees).not.toHaveBeenCalled();
+    expect(service.confirmerDepart).toHaveBeenCalledWith('t1', [{ id: 'l1', ecarts: [{ motif: 'autre', quantite: 2 }] }], {});
   });
 
   it('un double appui ne confirme le départ qu’une fois', async () => {

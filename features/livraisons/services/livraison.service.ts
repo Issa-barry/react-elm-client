@@ -108,11 +108,19 @@ export const livraisonService = {
     return authPut<unknown>(`/api/v1/mobile/livraisons-transferts/${id}/quantites-chargees`, { lignes });
   },
 
-  /** Confirme le départ avec les motifs de chaque écart de chargement (ADR 0081, lot 6). */
-  async confirmerDepart(id: string, lignes?: { id: string; ecarts: EcartEnvoye[] }[]) {
+  /**
+   * Confirme le départ avec le motif de chaque écart de chargement (un seul par ligne, ADR 0081) et
+   * le commentaire général facultatif, enregistré dans la trace du chargement.
+   */
+  async confirmerDepart(
+    id: string,
+    lignes?: { id: string; ecarts: EcartEnvoye[] }[],
+    enPlus: { commentaire?: string } = {}
+  ) {
+    const corps = { ...(lignes ? { lignes } : {}), ...enPlus };
     return authPost<unknown>(
       `/api/v1/mobile/livraisons-transferts/${id}/confirmer-depart`,
-      lignes ? { lignes } : undefined
+      Object.keys(corps).length > 0 ? corps : undefined
     );
   },
 };

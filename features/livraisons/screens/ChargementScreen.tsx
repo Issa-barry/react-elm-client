@@ -15,16 +15,15 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/shared/contexts/ThemeContext';
-import { RepartitionEcart } from '../components/RepartitionEcart';
+import { MotifEcart } from '../components/MotifEcart';
 import {
+  commentaireEnvoye,
   ecartDe,
   ecartsEnvoyes,
   erreursLigne,
   libelleSens,
   optionsPour,
-  partVide,
   sensDe,
-  type PartSaisie,
 } from '../lib/ecarts';
 import { livraisonService } from '../services/livraison.service';
 import { useTransfertDetail } from '../hooks/useTransfertDetail';
@@ -34,7 +33,8 @@ const ETAPE = 'chargement_transfert';
 
 interface LigneState {
   quantite_chargee: string;
-  parts: PartSaisie[];
+  /** Seul motif de l'écart (D8 révisée) ; null tant qu'aucun n'est choisi. */
+  motif: string | null;
 }
 
 function article(ligne: TransfertLigne): string {
@@ -42,9 +42,11 @@ function article(ligne: TransfertLigne): string {
 }
 
 /**
- * Chargement d'un transfert par le livreur (ADR 0081, lot 6) : la quantité chargée de chaque ligne
- * et, en cas d'écart avec la demande, ses motifs proposés par le serveur. Les quantités sont
- * enregistrées puis le départ est confirmé avec les motifs, en une seule action.
+ * Chargement d'un transfert par le livreur (ADR 0081) : la quantité chargée de chaque ligne et, en
+ * cas d'écart avec la demande, un seul motif choisi parmi ceux du serveur (D8 révisée le
+ * 20/12/2026), sans commentaire par ligne. Un commentaire général facultatif, après les lignes, est
+ * enregistré dans la trace du chargement. Les quantités sont enregistrées puis le départ est
+ * confirmé avec les motifs, en une seule action.
  */
 export default function ChargementScreen() {
   const insets = useSafeAreaInsets();
@@ -52,6 +54,7 @@ export default function ChargementScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { transfert, loading, error, load } = useTransfertDetail(id ?? '');
   const [lignesState, setLignesState] = useState<Record<string, LigneState>>({});
+  const [commentaire, setCommentaire] = useState('');
   const [envoi, setEnvoi] = useState(false);
   const enCours = useRef(false);
 
@@ -63,7 +66,7 @@ export default function ChargementScreen() {
       transfert.lignes.forEach(l => {
         init[l.id] = {
           quantite_chargee: l.quantite_chargee != null ? String(l.quantite_chargee) : '',
-          parts: [partVide()],
+          motif: null,
         };
       });
       setLignesState(init);
@@ -80,9 +83,9 @@ export default function ChargementScreen() {
       const actuel = prev[ligne.id];
       const avant = ecartDe(actuel.quantite_chargee, reference(ligne));
       const apres = ecartDe(valeur, reference(ligne));
-      // Le sens change : les motifs proposés aussi, la saisie des motifs repart d'une seule part.
+      // Le sens change : les motifs proposés aussi, le motif choisi est retiré.
       const memeSens = avant !== null && apres !== null && sensDe(avant) === sensDe(apres);
-      return { ...prev, [ligne.id]: { quantite_chargee: valeur, parts: memeSens ? actuel.parts : [partVide()] } };
+      return { ...prev, [ligne.id]: { quantite_chargee: valeur, motif: memeSens ? actuel.motif : null } };
     });
   }, [reference]);
 
@@ -99,11 +102,13 @@ export default function ChargementScreen() {
     const quantites = transfert.lignes.map(l => ({ id: l.id, quantite_chargee: Number(lignesState[l.id].quantite_chargee) }));
     const lignes = transfert.lignes.map(l => ({
       id: l.id,
-      ecarts: ecartsEnvoyes(ecartDe(lignesState[l.id].quantite_chargee, reference(l)), lignesState[l.id].parts),
+      ecarts: ecartsEnvoyes(ecartDe(lignesState[l.id].quantite_chargee, reference(l)), lignesState[l.id].motif),
     }));
 
     const saisie = await livraisonService.saisirQuantitesChargees(id ?? '', quantites);
-    const result = saisie.ok ? await livraisonService.confirmerDepart(id ?? '', lignes) : saisie;
+    const result = saisie.ok
+      ? await livraisonService.confirmerDepart(id ?? '', lignes, commentaireEnvoye(commentaire))
+      : saisie;
 
     enCours.current = false;
     setEnvoi(false);
@@ -112,7 +117,7 @@ export default function ChargementScreen() {
     } else {
       Alert.alert('Départ non confirmé', result.error);
     }
-  }, [transfert, lignesState, id, reference]);
+  }, [transfert, lignesState, commentaire, id, reference]);
 
   const handleValider = useCallback(() => {
     if (!transfert || enCours.current) return;
@@ -122,7 +127,7 @@ export default function ChargementScreen() {
         saisie: etat.quantite_chargee,
         reference: reference(l),
         plafond: l.ecarts?.chargement.plafond,
-        parts: etat.parts,
+        motif: etat.motif,
         options: optionsPour(transfert.motifs_ecart, ETAPE, ecartDe(etat.quantite_chargee, reference(l))),
       });
     });
@@ -179,7 +184,7 @@ export default function ChargementScreen() {
             </Text>
             <Text style={[styles.consigne, { color: colors.textMuted }]}>
               Saisissez la quantité réellement chargée (0 si rien n&apos;a été chargé). Si elle diffère de la
-              demande, choisissez le motif de l&apos;écart, ou répartissez-le entre plusieurs motifs.
+              demande, choisissez le motif de l&apos;écart (un seul motif par ligne).
             </Text>
 
             {transfert.lignes.map((ligne: TransfertLigne) => {
@@ -230,12 +235,11 @@ export default function ChargementScreen() {
 
                   {ecart !== null && ecart !== 0 && (
                     options.length > 0 ? (
-                      <RepartitionEcart
+                      <MotifEcart
                         article={article(ligne)}
-                        ecart={ecart}
                         options={options}
-                        parts={ls.parts}
-                        onChange={parts => setLignesState(prev => ({ ...prev, [ligne.id]: { ...prev[ligne.id], parts } }))}
+                        motif={ls.motif}
+                        onChange={motif => setLignesState(prev => ({ ...prev, [ligne.id]: { ...prev[ligne.id], motif } }))}
                         disabled={envoi}
                       />
                     ) : (
@@ -247,6 +251,23 @@ export default function ChargementScreen() {
                 </View>
               );
             })}
+
+            <View style={[styles.commentaireBloc, { borderTopColor: colors.border }]}>
+              <Text style={[styles.commentaireLabel, { color: colors.text }]}>
+                Commentaire général <Text style={{ color: colors.textMuted, fontWeight: '400' }}>(facultatif)</Text>
+              </Text>
+              <TextInput
+                accessibilityLabel="Commentaire général du chargement"
+                style={[styles.commentaire, { borderColor: colors.border, color: colors.text, backgroundColor: colors.surface }]}
+                value={commentaire}
+                onChangeText={setCommentaire}
+                placeholder="Remarque sur l'ensemble du chargement…"
+                placeholderTextColor={colors.textMuted}
+                maxLength={500}
+                multiline
+                editable={!envoi}
+              />
+            </View>
           </ScrollView>
 
           <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 }]}>
@@ -317,6 +338,18 @@ function makeStyles(colors: ReturnType<typeof useTheme>['colors']) {
       alignItems: 'center',
     },
     input: { fontSize: 18, fontWeight: '700', textAlign: 'center', minWidth: 60 },
+
+    commentaireBloc:  { gap: 6, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
+    commentaireLabel: { fontSize: 13, fontWeight: '600' },
+    commentaire: {
+      borderWidth: 1,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      minHeight: 64,
+      fontSize: 14,
+      textAlignVertical: 'top',
+    },
 
     footer: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth },
     btn:     { borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
